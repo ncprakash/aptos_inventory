@@ -22,7 +22,7 @@ curl -i http://localhost:8080/actuator/health
 ```
 The `X-Replica` header shows which replica (app1 or app2) answered.
 
-**3. Run the automated tests** (44 JUnit tests on a real Postgres, about 1 minute; only Docker needs to be running):
+**3. Run the automated tests** (45 JUnit tests on a real Postgres, about 1 minute; only Docker needs to be running):
 ```
 .\mvnw test
 ```
