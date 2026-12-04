@@ -50,13 +50,16 @@ public class PaymentController {
     private final double declineRate;
     private final double timeoutRate;
     private final long hangMillis;
+    private final long delayMillis;
 
     public PaymentController(@Value("${mock.decline-rate}") double declineRate,
                              @Value("${mock.timeout-rate}") double timeoutRate,
-                             @Value("${mock.hang-ms}") long hangMillis) {
+                             @Value("${mock.hang-ms}") long hangMillis,
+                             @Value("${mock.delay-ms:0}") long delayMillis) {
         this.declineRate = declineRate;
         this.timeoutRate = timeoutRate;
         this.hangMillis = hangMillis;
+        this.delayMillis = delayMillis;
     }
 
     @PostMapping
@@ -80,6 +83,7 @@ public class PaymentController {
                 old != null && old != Outcome.TIMEOUT_NOT_CHARGED ? old
                         : forced != null ? Outcome.valueOf(forced) : roll());
         log.info("charge {} amount={} -> {}", id, request.amountCents(), outcome);
+        Thread.sleep(delayMillis); // normal processing time of a real card network
 
         switch (outcome) {
             case SUCCESS -> {

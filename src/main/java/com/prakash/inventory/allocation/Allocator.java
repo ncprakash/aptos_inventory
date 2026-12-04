@@ -245,7 +245,7 @@ public class Allocator {
     }
 
     /** Sum over shipments of node -> customer distance. */
-    static double totalDistance(List<PlannedLine> plan, Map<String, Double> distanceByNode) {
+    public static double totalDistance(List<PlannedLine> plan, Map<String, Double> distanceByNode) {
         return plan.stream().map(PlannedLine::nodeId).distinct()
                 .mapToDouble(distanceByNode::get).sum();
     }

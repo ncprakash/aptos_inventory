@@ -16,6 +16,8 @@ services:
 
   payment:                        # mock payment provider (internal only, no host port)
     build: ./mock-payment
+    environment:
+      MOCK_DELAY_MS: 500          # each charge takes ~0.5s, like a real card network
 
   app1: &app
     build: .
@@ -36,6 +38,8 @@ services:
 
   nginx:
     image: nginx:1.27-alpine
+    sysctls:
+      net.core.somaxconn: 8192    # lets "listen ... backlog=8192" in nginx.conf take effect
     depends_on: [app1, app2]
     ports: ["8080:80"]
     volumes:
