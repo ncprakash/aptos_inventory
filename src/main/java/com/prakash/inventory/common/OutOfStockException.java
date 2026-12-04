@@ -1,12 +1,8 @@
 package com.prakash.inventory.common;
 
-/**
- * Thrown when a cart cannot be fully reserved.
- * It is unchecked (RuntimeException), so inside a @Transactional method it
- * makes Spring ROLL BACK everything done so far in that transaction.
- */
-public class OutOfStockException extends RuntimeException {
+/** A cart cannot be fully reserved: 409 OUT_OF_STOCK (the code the statement asks for). */
+public class OutOfStockException extends ApiException {
     public OutOfStockException(String message) {
-        super(message);
+        super(409, "OUT_OF_STOCK", message);
     }
 }

@@ -1,6 +1,7 @@
 package com.prakash.inventory.api;
 
 import com.prakash.inventory.idempotency.IdempotencyService;
+import com.prakash.inventory.idempotency.IdempotencyService.ActionResult;
 import com.prakash.inventory.idempotency.IdempotencyService.StoredResponse;
 import com.prakash.inventory.reservation.ReservationService;
 import jakarta.validation.Valid;
@@ -36,8 +37,8 @@ public class ReservationController {
                 idempotencyKey,
                 "POST /reservations",
                 request,
-                () -> service.reserve(request),
-                201);
+                () -> new ActionResult(201, service.reserve(request)),
+                true); // reserve + saved response in one transaction
 
         // Fresh or replayed, the client gets exactly the stored status + JSON.
         return ResponseEntity.status(response.status())

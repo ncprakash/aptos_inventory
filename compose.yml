@@ -1,3 +1,4 @@
+# docker compose up --build   ->  http://localhost:8080  (Nginx in front of 2 replicas)
 services:
   postgres:
     image: postgres:16-alpine
@@ -5,14 +6,40 @@ services:
       POSTGRES_DB: inventory
       POSTGRES_USER: inventory
       POSTGRES_PASSWORD: inventory
-    ports:
-      - "5432:5432"
+    ports: ["5432:5432"]          # exposed so you can inspect the DB from IntelliJ / psql
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U inventory -d inventory"]
       interval: 5s
       retries: 10
+
+  payment:                        # mock payment provider (internal only, no host port)
+    build: ./mock-payment
+
+  app1: &app
+    build: .
+    depends_on:
+      postgres: {condition: service_healthy}
+      payment: {condition: service_started}
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/inventory
+      APP_PAYMENT_BASE_URL: http://payment:8090
+      APP_REPLICA_NAME: app1
+
+  app2:
+    <<: *app
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/inventory
+      APP_PAYMENT_BASE_URL: http://payment:8090
+      APP_REPLICA_NAME: app2
+
+  nginx:
+    image: nginx:1.27-alpine
+    depends_on: [app1, app2]
+    ports: ["8080:80"]
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
 
 volumes:
   pgdata:

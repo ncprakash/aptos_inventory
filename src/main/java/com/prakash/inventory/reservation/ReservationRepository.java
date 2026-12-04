@@ -6,6 +6,7 @@ import org.springframework.stereotype.Repository;
 import java.time.OffsetDateTime;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /** Writes the hold "receipt": one reservations row + its reservation_lines. */
@@ -105,5 +106,44 @@ public class ReservationRepository {
                 UPDATE reservations SET status = ?
                  WHERE status = ? AND id IN (%s)
                 """.formatted(placeholders), args);
+    }
+
+    /** Status of a hold, and whether its time is still running. */
+    public record HoldState(String status, boolean live) {}
+
+    /**
+     * Lock ONE hold for checkout (waits if the expiry worker holds it right now).
+     * "live" is computed with the DB clock, like everything else time-related.
+     */
+    public Optional<HoldState> lockForCheckout(UUID reservationId) {
+        return jdbc.query("""
+                SELECT status, expires_at > now() AS live
+                  FROM reservations
+                 WHERE id = ?
+                   FOR UPDATE
+                """,
+                (rs, n) -> new HoldState(rs.getString("status"), rs.getBoolean("live")),
+                reservationId).stream().findFirst();
+    }
+
+    /** Lines of one hold, sorted by (sku, node) so locks are always taken in the same order. */
+    public List<HeldLine> findLines(UUID reservationId) {
+        return sumLines(List.of(reservationId));
+    }
+
+    /** Total price of a hold: sum of qty x price. */
+    public long amountCents(UUID reservationId) {
+        Long amount = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(l.qty * s.price_cents), 0)
+                  FROM reservation_lines l
+                  JOIN skus s ON s.id = l.sku_id
+                 WHERE l.reservation_id = ?
+                """, Long.class, reservationId);
+        return amount == null ? 0 : amount;
+    }
+
+    /** Change one hold's status, only if it is currently in `from`. */
+    public boolean changeStatus(UUID reservationId, String from, String to) {
+        return changeStatus(List.of(reservationId), from, to) == 1;
     }
 }

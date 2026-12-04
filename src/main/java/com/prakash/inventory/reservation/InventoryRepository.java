@@ -62,6 +62,25 @@ public class InventoryRepository {
     }
 
     /**
+     * The sale is final (order confirmed): the held units leave the building.
+     * on_hand and reserved both drop by qty, so "available" does not change,
+     * and the CHECK constraint still holds.
+     */
+    public void commitSale(String skuId, String nodeId, int qty) {
+        int rowsChanged = jdbc.update("""
+                UPDATE inventory
+                   SET on_hand  = on_hand  - ?,
+                       reserved = reserved - ?
+                 WHERE sku_id   = ?
+                   AND node_id  = ?
+                   AND reserved >= ?
+                """, qty, qty, skuId, nodeId, qty);
+        if (rowsChanged != 1) {
+            throw new IllegalStateException("Commit sale failed for " + skuId + "@" + nodeId + " qty=" + qty);
+        }
+    }
+
+    /**
      * Read-only snapshot for the allocator: where each SKU can be sold online
      * right now, with node coordinates. No locks are taken here.
      */

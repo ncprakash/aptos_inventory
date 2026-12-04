@@ -1,6 +1,9 @@
 package com.prakash.inventory.idempotency;
 
-import com.prakash.inventory.common.OutOfStockException;
+import com.prakash.inventory.common.ApiException;
+import com.prakash.inventory.common.ApiExceptionHandler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -10,7 +13,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
-import java.util.Map;
 import java.util.function.Supplier;
 
 /**
@@ -22,7 +24,12 @@ import java.util.function.Supplier;
 @Service
 public class IdempotencyService {
 
-    /** What we send back (and store): HTTP status + JSON body. */
+    private static final Logger log = LoggerFactory.getLogger(IdempotencyService.class);
+
+    /** What the action produced: HTTP status + body (any object, turned into JSON). */
+    public record ActionResult(int status, Object body) {}
+
+    /** What we send back (and store): HTTP status + JSON text. */
     public record StoredResponse(int status, String body) {}
 
     private static final long WAIT_MILLIS = 10_000;   // how long a retry waits for the first call
@@ -46,17 +53,24 @@ public class IdempotencyService {
      * @param endpoint      e.g. "POST /reservations" (same key on another endpoint = misuse)
      * @param request       the request body, used to detect a key reused for a different request
      * @param action        the real work; runs at most once per key
-     * @param successStatus status to return when the action succeeds (e.g. 201)
+     * @param inTransaction true  = run the action and save the response in ONE database
+     *                              transaction (reservations: all-or-nothing, strongest guarantee)
+     *                      false = the action manages its own transactions (checkout: it calls
+     *                              the payment provider, and we must never hold a DB transaction
+     *                              open during a slow network call). The action must then be
+     *                              safe to repeat by itself; checkout is, via reservation_id UNIQUE.
      */
     public StoredResponse execute(String key, String endpoint, Object request,
-                                  Supplier<Object> action, int successStatus) {
+                                  Supplier<ActionResult> action, boolean inTransaction) {
         String hash = sha256(json.writeValueAsString(request));
         long deadline = System.currentTimeMillis() + WAIT_MILLIS;
 
         while (true) {
             // 1. Try to become the owner of this key.
             if (repo.tryClaim(key, endpoint, hash, STALE_SECONDS)) {
-                return runAndRecord(key, action, successStatus);
+                return inTransaction
+                        ? runInTransaction(key, action)
+                        : runWithoutTransaction(key, action);
             }
 
             // 2. Someone else owns it. Look at their row.
@@ -81,30 +95,51 @@ public class IdempotencyService {
         }
     }
 
-    /** We own the key: do the work and save the response in the SAME transaction. */
-    private StoredResponse runAndRecord(String key, Supplier<Object> action, int successStatus) {
+    /** Work + saved response commit together, or neither does. */
+    private StoredResponse runInTransaction(String key, Supplier<ActionResult> action) {
         try {
             return tx.execute(status -> {
-                Object result = action.get();       // joins this transaction (@Transactional = REQUIRED)
-                StoredResponse response = new StoredResponse(successStatus, json.writeValueAsString(result));
+                StoredResponse response = toStored(action.get()); // joins this transaction
                 if (!repo.markDone(key, response.status(), response.body())) {
                     // Another execution already completed this key: undo our work.
                     throw new IllegalStateException("Idempotency key already completed elsewhere");
                 }
-                return response;                    // commit: work + DONE together, or neither
+                return response;
             });
-        } catch (OutOfStockException e) {
-            // A business "no" is a real answer: store it, so a replay gets the same 409.
-            StoredResponse response = new StoredResponse(409, json.writeValueAsString(
-                    Map.of("error", "OUT_OF_STOCK", "message", e.getMessage())));
-            repo.markDone(key, response.status(), response.body());
-            return response;
+        } catch (ApiException e) {
+            return storeBusinessError(key, e);
         } catch (RuntimeException e) {
-            // Unexpected failure (bug, DB down): nothing was committed, so free the key
-            // and let the client retry with it.
+            repo.deleteInProgress(key); // nothing was committed: let the client retry
+            throw e;
+        }
+    }
+
+    /** The action commits its own steps; we record the final answer afterwards. */
+    private StoredResponse runWithoutTransaction(String key, Supplier<ActionResult> action) {
+        try {
+            StoredResponse response = toStored(action.get());
+            if (!repo.markDone(key, response.status(), response.body())) {
+                log.warn("Idempotency key {} was already completed by another execution", key);
+            }
+            return response;
+        } catch (ApiException e) {
+            return storeBusinessError(key, e);
+        } catch (RuntimeException e) {
             repo.deleteInProgress(key);
             throw e;
         }
+    }
+
+    /** A business "no" (409 OUT_OF_STOCK, ...) is a real answer: store it so a replay gets it too. */
+    private StoredResponse storeBusinessError(String key, ApiException e) {
+        StoredResponse response = new StoredResponse(e.status(),
+                json.writeValueAsString(ApiExceptionHandler.body(e.code(), e.getMessage())));
+        repo.markDone(key, response.status(), response.body());
+        return response;
+    }
+
+    private StoredResponse toStored(ActionResult result) {
+        return new StoredResponse(result.status(), json.writeValueAsString(result.body()));
     }
 
     private static String sha256(String text) {

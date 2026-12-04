@@ -46,3 +46,53 @@ Idempotency-Key: {{$random.uuid}}
   "shipLat": 12.97,
   "lines": [ { "skuId": "SKU-SHOE", "qty": 0 } ]
 }
+
+### ---------- Mock payment service (port 8090) ----------
+
+### Charge (random: 80% success, 15% declined, 5% hangs = unknown)
+POST http://localhost:8090/payments
+Content-Type: application/json
+
+{ "paymentId": "{{$random.uuid}}", "amountCents": 1999 }
+
+### Charge with a forced outcome: SUCCESS | DECLINE | TIMEOUT_CHARGED | TIMEOUT_NOT_CHARGED
+POST http://localhost:8090/payments
+Content-Type: application/json
+X-Mock-Outcome: DECLINE
+
+{ "paymentId": "demo-pay-1", "amountCents": 1999 }
+
+### Ask the provider what happened to a payment (reconcile)
+GET http://localhost:8090/payments/demo-pay-1
+
+### ---------------- Checkout saga ----------------
+### 1) Reserve something and keep the id
+POST http://localhost:8080/reservations
+Content-Type: application/json
+Idempotency-Key: {{$random.uuid}}
+
+{"shipLat": 12.97, "shipLon": 77.59, "lines": [{"skuId": "SKU-BOTTLE", "qty": 2}]}
+
+> {% client.global.set("reservationId", response.body.reservationId); %}
+
+### 2) Checkout that reservation (201 CONFIRMED / 402 PAYMENT_DECLINED / 202 PAYMENT_UNKNOWN)
+POST http://localhost:8080/checkout
+Content-Type: application/json
+Idempotency-Key: checkout-demo-1
+
+{"reservationId": "{{reservationId}}"}
+
+> {% client.global.set("checkoutId", response.body.checkoutId); %}
+
+### 3) Same key again -> same answer, no second charge
+POST http://localhost:8080/checkout
+Content-Type: application/json
+Idempotency-Key: checkout-demo-1
+
+{"reservationId": "{{reservationId}}"}
+
+### 4) Look at a checkout later
+GET http://localhost:8080/checkout/{{checkoutId}}
+
+### 5) Watch stock move
+GET http://localhost:8080/inventory?skuId=SKU-BOTTLE
