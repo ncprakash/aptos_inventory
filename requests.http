@@ -26,6 +26,11 @@ Idempotency-Key: {{$random.uuid}}
   ]
 }
 
+> {% client.global.set("reservationId", response.body.reservationId); %}
+
+### Level 3 "why this node": why the reservation above ships from those nodes
+GET http://localhost:8080/reservations/{{reservationId}}/explanation
+
 ### Reserve more than exists (expect 409 OUT_OF_STOCK)
 POST http://localhost:8080/reservations
 Content-Type: application/json

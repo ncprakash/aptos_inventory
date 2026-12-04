@@ -39,6 +39,17 @@ public class ReservationRepository {
                 holdSeconds, shipLat, shipLon);
     }
 
+    /** Level 3: the allocator's reasons, as JSON. */
+    public void saveExplanation(UUID reservationId, String json) {
+        jdbc.update("UPDATE reservations SET explanation = ?::json WHERE id = ?", json, reservationId);
+    }
+
+    /** Empty if there is no such reservation; "null" JSON if it was made before V8. */
+    public Optional<String> findExplanation(UUID reservationId) {
+        return jdbc.queryForList("SELECT coalesce(explanation::text, 'null') FROM reservations WHERE id = ?",
+                String.class, reservationId).stream().findFirst();
+    }
+
     public void insertLine(UUID reservationId, String skuId, String nodeId, int bucket, int qty) {
         jdbc.update("""
                 INSERT INTO reservation_lines (reservation_id, sku_id, node_id, bucket, qty)

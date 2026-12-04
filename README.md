@@ -3,7 +3,7 @@
 A stock reservation and checkout service for warehouses and stores. It holds stock with an expiry,
 never oversells (even with two replicas), checks out with a saga that undoes itself on payment failure,
 makes every write idempotent, ships from the fewest nodes, and recovers after a replica is killed.
-Levels 1 and 2 are done. Level 3: hot-SKU buckets are done with a measured gain; the "why this node" API is not built yet.
+Levels 1 and 2 are done. Level 3: hot-SKU buckets (with a measured gain) and the "why this node" API are done.
 
 ## How to run it
 
@@ -22,7 +22,7 @@ curl -i http://localhost:8080/actuator/health
 ```
 The `X-Replica` header shows which replica (app1 or app2) answered.
 
-**3. Run the automated tests** (48 JUnit tests on a real Postgres, about 1 minute; only Docker needs to be running):
+**3. Run the automated tests** (50 JUnit tests on a real Postgres, about 1 minute; only Docker needs to be running):
 ```
 .\mvnw test
 ```
@@ -47,6 +47,10 @@ rate below greedy (ours ~44% vs greedy ~81%).
 | `harness/HotSkuBench.java` | Level 3 load script: flash sale on one hot SKU, 1 row vs buckets vs control |
 | `harness/mock-payment/` | mock external service: the payment provider (declines, timeouts, lookup, refund, webhook) |
 | `harness/kill9-check.sh` | quick chaos check: kill -9 a replica mid-checkout, then check the database |
+
+**"Why this node" (Level 3):** `GET /reservations/{id}/explanation` returns the rule, the chosen plan
+next to greedy's plan, and one reason per candidate node (chosen, short of stock, cannot ship the cart
+alone, or farther). It is built from the same stock snapshot the allocator used and saved with the hold.
 
 **5. Hot-SKU benchmark (Level 3)**, about 10 s per run:
 ```
@@ -74,7 +78,8 @@ about 1.7 times. Runs are noisy (warm-up, a shared machine), so the table shows 
 - **Hot SKUs must be split by hand.** An operator (or the data generator) creates the bucket rows; nothing
   detects a hot SKU automatically. A cart line takes its whole quantity from ONE bucket, so near sell-out a
   qty-2 line can fail while two buckets each hold 1 unit.
-- **No "why this node" API** (the other half of Level 3).
+- **"Why this node" lists only nodes with sellable stock for the cart**, and explains the decision as it was
+  made (saved at reserve time), not against today's stock.
 - **Slow under a burst.** With 5,000 requests at once, each customer waits a few seconds. Nothing is lost or oversold.
 - **Stale plans give 409.** The allocator plans from a snapshot. If someone takes those units first,
   the reserve fails even if another node still has stock.
@@ -92,8 +97,7 @@ about 1.7 times. Runs are noisy (warm-up, a shared machine), so the table shows 
 
 1. **Hot SKUs, automatically.** Detect hot SKUs from lock waits and split or merge buckets on the fly;
    let one cart line take from several buckets.
-2. **"Why this node" API.** Return the reason for each allocation: which nodes were considered,
-   their distance and stock, and why the chosen set needs the fewest shipments.
+2. **Richer explanations.** Show the runner-up node sets the search rejected and by how much.
 3. **Re-plan on conflict.** When a reserve hits a stale plan, plan again and retry once instead of returning 409.
 4. **Operations.** A job that deletes old idempotency keys, an alert for long PAYMENT_UNKNOWN holds,
    and metrics (latency, 409 rate, recovery count).
