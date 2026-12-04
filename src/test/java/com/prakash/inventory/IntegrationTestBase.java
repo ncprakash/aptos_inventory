@@ -35,7 +35,10 @@ import java.util.function.BooleanSupplier;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
                 "app.expiry.poll-ms=300",      // expiry worker runs often, so tests don't wait long
-                "app.payment.timeout-ms=1000"  // the HANG payment (3s) becomes UNKNOWN after 1s
+                "app.payment.timeout-ms=1000", // the HANG payment (3s) becomes UNKNOWN after 1s
+                "app.recovery.poll-ms=300",    // recovery worker runs often
+                "app.recovery.grace-seconds=2",// > payment timeout, so it never grabs a live checkout
+                "app.recovery.backoff-seconds=1"
         })
 @Import(TestcontainersConfiguration.class)
 public abstract class IntegrationTestBase {
@@ -71,7 +74,7 @@ public abstract class IntegrationTestBase {
                 .baseUrl("http://localhost:" + port)
                 .defaultStatusHandler(status -> true, (req, res) -> { }) // never throw on 4xx/5xx: we assert codes
                 .build();
-        PAYMENTS.mode(FakePaymentServer.Mode.SUCCEED);
+        PAYMENTS.reset();
     }
 
     // ------------------------------------------------------------ test data
@@ -108,6 +111,15 @@ public abstract class IntegrationTestBase {
     protected void makeHoldExpired(String reservationId) {
         jdbc.update("UPDATE reservations SET expires_at = now() - interval '1 second' WHERE id = ?::uuid",
                 reservationId);
+    }
+
+    protected String checkoutStatus(String checkoutId) {
+        return jdbc.queryForObject("SELECT status FROM checkouts WHERE id = ?::uuid", String.class, checkoutId);
+    }
+
+    protected int ordersFor(String checkoutId) {
+        return jdbc.queryForObject("SELECT count(*) FROM orders WHERE checkout_id = ?::uuid",
+                Integer.class, checkoutId);
     }
 
     // ------------------------------------------------------------ HTTP

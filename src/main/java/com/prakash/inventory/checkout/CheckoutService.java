@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -34,6 +35,9 @@ import java.util.UUID;
  *   - payment declined          -> release the hold                 -> PAYMENT_DECLINED
  *   - payment unknown (timeout) -> keep the hold, decide later      -> PAYMENT_UNKNOWN
  *   - step 3 fails after paying -> refund, then release the hold    -> FAILED
+ *
+ * Checkouts left half-way (PAYMENT_UNKNOWN, or a crash) are finished later by
+ * SagaRecoveryService, which re-uses the steps below.
  */
 @Service
 public class CheckoutService {
@@ -73,14 +77,10 @@ public class CheckoutService {
         log.info("Checkout {} payment result: {}", checkout.id(), charge);
 
         switch (charge) {
-            case DECLINED -> tx.executeWithoutResult(status ->
-                    undoHold(checkout, "PAYMENT_PENDING", "PAYMENT_DECLINED", "payment declined"));
+            case DECLINED -> release(checkout, "PAYMENT_PENDING", "PAYMENT_DECLINED", "payment declined");
             case UNKNOWN -> checkouts.transition(checkout.id(), "PAYMENT_PENDING", "PAYMENT_UNKNOWN",
                     "payment timed out; the card may or may not have been charged");
-            case SUCCEEDED -> {
-                checkouts.transition(checkout.id(), "PAYMENT_PENDING", "PAID", null);
-                allocateAndConfirm(checkout);
-            }
+            case SUCCEEDED -> markPaidAndConfirm(checkout, "PAYMENT_PENDING");
         }
         return toResult(checkouts.findById(checkout.id()).orElseThrow());
     }
@@ -107,16 +107,43 @@ public class CheckoutService {
         return checkouts.insertPending(reservationId, reservations.amountCents(reservationId));
     }
 
+    /*
+     * The steps below are used by BOTH the live request and the recovery worker
+     * (SagaRecoveryService), so each one must be safe to run twice or at the same time.
+     * The rule: do the guarded state change FIRST ("UPDATE ... WHERE status = <expected>").
+     * That UPDATE locks the checkout row; whoever comes second waits, then sees the status
+     * has moved on, changes 0 rows, and does nothing. So stock is never sold or released twice.
+     */
+
+    /** The money is taken: record PAID, then do step 3. */
+    void markPaidAndConfirm(CheckoutRow checkout, String from) {
+        if (checkouts.transition(checkout.id(), from, "PAID", null)) {
+            confirmPaid(checkout);
+            return;
+        }
+        // Someone else already decided this checkout while we were waiting for the payment.
+        // If they gave up on it (released the stock), the customer must not pay for nothing.
+        String now = checkouts.findById(checkout.id()).map(CheckoutRow::status).orElse("");
+        if (now.equals("FAILED") || now.equals("PAYMENT_DECLINED")) {
+            log.warn("Checkout {} was charged after it had been closed as {}: refunding", checkout.id(), now);
+            refundQuietly(checkout);
+        }
+    }
+
     /** STEP 3: turn the held stock into a real order. Undo everything if it fails. */
-    private void allocateAndConfirm(CheckoutRow checkout) {
+    void confirmPaid(CheckoutRow checkout) {
         try {
             tx.executeWithoutResult(status -> {
+                // Guard first (see above). If it is not PAID any more, someone else finished it.
+                if (!checkouts.transition(checkout.id(), "PAID", "CONFIRMED", null)) {
+                    return;
+                }
                 // Holds were placed at exact nodes at reserve time, so allocation = group by node.
                 List<HeldLine> lines = reservations.findLines(checkout.reservationId());
                 Map<String, List<HeldLine>> byNode = new TreeMap<>();
                 for (HeldLine line : lines) {
                     inventory.commitSale(line.skuId(), line.nodeId(), line.qty());
-                    byNode.computeIfAbsent(line.nodeId(), k -> new java.util.ArrayList<>()).add(line);
+                    byNode.computeIfAbsent(line.nodeId(), k -> new ArrayList<>()).add(line);
                 }
                 UUID orderId = orders.insertOrder(checkout.id());
                 byNode.forEach((nodeId, nodeLines) -> {
@@ -124,28 +151,40 @@ public class CheckoutService {
                     nodeLines.forEach(l -> orders.insertShipmentLine(shipmentId, l.skuId(), l.qty()));
                 });
                 require(reservations.changeStatus(checkout.reservationId(), "CHECKING_OUT", "CONSUMED"));
-                require(checkouts.transition(checkout.id(), "PAID", "CONFIRMED", null));
             });
         } catch (RuntimeException e) {
+            // The transaction rolled back, so the checkout is still PAID and the stock still held.
             // Undo in reverse order: give the money back, then give the stock back.
             log.error("Checkout {} failed after payment, compensating", checkout.id(), e);
-            try {
-                payments.refund(checkout.id().toString());
-            } catch (RuntimeException refundError) {
-                log.error("Refund for checkout {} failed; needs manual follow-up", checkout.id(), refundError);
-            }
-            tx.executeWithoutResult(status ->
-                    undoHold(checkout, "PAID", "FAILED", "allocation failed; payment refunded"));
+            refundQuietly(checkout);
+            release(checkout, "PAID", "FAILED", "allocation failed; payment refunded");
         }
     }
 
-    /** Compensation: give held stock back and close the saga (inside a transaction). */
-    private void undoHold(CheckoutRow checkout, String from, String to, String reason) {
-        for (HeldLine line : reservations.findLines(checkout.reservationId())) {
-            inventory.release(line.skuId(), line.nodeId(), line.qty());
+    /**
+     * Compensation: give the held stock back and close the saga, in one transaction.
+     * Returns false (and changes nothing) if the checkout is no longer in `from`.
+     */
+    boolean release(CheckoutRow checkout, String from, String to, String reason) {
+        Boolean done = tx.execute(status -> {
+            if (!checkouts.transition(checkout.id(), from, to, reason)) {
+                return false;
+            }
+            for (HeldLine line : reservations.findLines(checkout.reservationId())) {
+                inventory.release(line.skuId(), line.nodeId(), line.qty());
+            }
+            require(reservations.changeStatus(checkout.reservationId(), "CHECKING_OUT", "RELEASED"));
+            return true;
+        });
+        return Boolean.TRUE.equals(done);
+    }
+
+    private void refundQuietly(CheckoutRow checkout) {
+        try {
+            payments.refund(checkout.id().toString());
+        } catch (RuntimeException refundError) {
+            log.error("Refund for checkout {} failed; needs manual follow-up", checkout.id(), refundError);
         }
-        require(reservations.changeStatus(checkout.reservationId(), "CHECKING_OUT", "RELEASED"));
-        require(checkouts.transition(checkout.id(), from, to, reason));
     }
 
     private static void require(boolean ok) {

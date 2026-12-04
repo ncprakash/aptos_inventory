@@ -10,11 +10,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** Level 1: checkout saga with undo on decline (+ unknown kept safe, + idempotent checkout). */
 class CheckoutIntegrationTest extends IntegrationTestBase {
 
-    private int ordersFor(String checkoutId) {
-        return jdbc.queryForObject("SELECT count(*) FROM orders WHERE checkout_id = ?::uuid",
-                Integer.class, checkoutId);
-    }
-
     @Test
     void successfulPaymentCreatesOrderAndSellsStock() {
         String sku = newSku("WH-BLR", 10, 0);
@@ -67,6 +62,7 @@ class CheckoutIntegrationTest extends IntegrationTestBase {
     @Test
     void unknownPaymentKeepsTheHoldEvenAfterItsExpiryTime() throws Exception {
         PAYMENTS.mode(Mode.HANG);
+        PAYMENTS.lookupsDown(true); // provider can't tell us yet, so the answer stays UNKNOWN
         String sku = newSku("WH-BLR", 10, 0);
         String reservationId = reserve(key(), sku, 2).field("reservationId");
 
@@ -78,9 +74,10 @@ class CheckoutIntegrationTest extends IntegrationTestBase {
         // Even if the hold's clock runs out, the expiry worker must NOT release it:
         // the customer may have been charged.
         makeHoldExpired(reservationId);
-        Thread.sleep(1500); // ~5 expiry worker runs
+        Thread.sleep(3000); // ~10 expiry worker runs, and the recovery worker tries too
         assertThat(reserved(sku, "WH-BLR")).isEqualTo(2);
         assertThat(reservationStatus(reservationId)).isEqualTo("CHECKING_OUT");
+        assertThat(checkoutStatus(r.field("checkoutId"))).isEqualTo("PAYMENT_UNKNOWN");
         assertThat(ordersFor(r.field("checkoutId"))).isZero();
     }
 

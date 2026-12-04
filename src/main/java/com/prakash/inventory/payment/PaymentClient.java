@@ -26,6 +26,9 @@ public class PaymentClient {
 
     public enum ChargeResult { SUCCEEDED, DECLINED, UNKNOWN }
 
+    /** What the provider says about a payment when we ASK it later (reconciliation). */
+    public enum ProviderStatus { CHARGED, DECLINED, REFUNDED, NOT_CHARGED, UNREACHABLE }
+
     private final RestClient http;
 
     public PaymentClient(@Value("${app.payment.base-url}") String baseUrl,
@@ -58,6 +61,39 @@ public class PaymentClient {
             // Timeout, connection refused, connection reset: the outcome is unknown.
             log.warn("Payment {} outcome unknown: {}", paymentId, e.getMessage());
             return ChargeResult.UNKNOWN;
+        }
+    }
+
+    /**
+     * Reconciliation: "did you charge this payment?"
+     *   200 + status -> the provider knows it (charged, declined or refunded)
+     *   404          -> the provider never charged it
+     *   anything else, or no answer -> we still don't know: try again later
+     */
+    public ProviderStatus lookup(String paymentId) {
+        try {
+            return http.get()
+                    .uri("/payments/{id}", paymentId)
+                    .exchange((request, response) -> {
+                        int code = response.getStatusCode().value();
+                        if (code == 404) {
+                            return ProviderStatus.NOT_CHARGED;
+                        }
+                        if (code != 200) {
+                            return ProviderStatus.UNREACHABLE;
+                        }
+                        Map<?, ?> body = response.bodyTo(Map.class);
+                        String status = body == null ? "" : String.valueOf(body.get("status"));
+                        return switch (status) {
+                            case "SUCCEEDED" -> ProviderStatus.CHARGED;
+                            case "DECLINED" -> ProviderStatus.DECLINED;
+                            case "REFUNDED" -> ProviderStatus.REFUNDED;
+                            default -> ProviderStatus.UNREACHABLE; // unexpected answer: don't guess
+                        };
+                    });
+        } catch (RestClientException e) {
+            log.warn("Payment {} lookup failed: {}", paymentId, e.getMessage());
+            return ProviderStatus.UNREACHABLE;
         }
     }
 
