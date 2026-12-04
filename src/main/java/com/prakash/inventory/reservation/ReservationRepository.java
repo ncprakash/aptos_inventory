@@ -39,15 +39,15 @@ public class ReservationRepository {
                 holdSeconds, shipLat, shipLon);
     }
 
-    public void insertLine(UUID reservationId, String skuId, String nodeId, int qty) {
+    public void insertLine(UUID reservationId, String skuId, String nodeId, int bucket, int qty) {
         jdbc.update("""
-                INSERT INTO reservation_lines (reservation_id, sku_id, node_id, qty)
-                VALUES (?, ?, ?, ?)
-                """, reservationId, skuId, nodeId, qty);
+                INSERT INTO reservation_lines (reservation_id, sku_id, node_id, bucket, qty)
+                VALUES (?, ?, ?, ?, ?)
+                """, reservationId, skuId, nodeId, bucket, qty);
     }
 
     /** One held line, used when releasing stock. */
-    public record HeldLine(String skuId, String nodeId, int qty) {}
+    public record HeldLine(String skuId, String nodeId, int bucket, int qty) {}
 
     /**
      * Lock up to `limit` ACTIVE holds whose time is up.
@@ -80,13 +80,14 @@ public class ReservationRepository {
         }
         String placeholders = String.join(",", Collections.nCopies(reservationIds.size(), "?"));
         return jdbc.query("""
-                SELECT sku_id, node_id, SUM(qty) AS qty
+                SELECT sku_id, node_id, bucket, SUM(qty) AS qty
                   FROM reservation_lines
                  WHERE reservation_id IN (%s)
-                 GROUP BY sku_id, node_id
-                 ORDER BY sku_id, node_id
+                 GROUP BY sku_id, node_id, bucket
+                 ORDER BY sku_id, node_id, bucket
                 """.formatted(placeholders),
-                (rs, n) -> new HeldLine(rs.getString("sku_id"), rs.getString("node_id"), rs.getInt("qty")),
+                (rs, n) -> new HeldLine(rs.getString("sku_id"), rs.getString("node_id"),
+                        rs.getInt("bucket"), rs.getInt("qty")),
                 reservationIds.toArray());
     }
 

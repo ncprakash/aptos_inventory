@@ -58,20 +58,24 @@ public class ReservationService {
                         .thenComparing(PlannedLine::nodeId))
                 .toList();
 
-        // 4. Reserve each line with the conditional UPDATE.
+        // 4. Reserve each line with the conditional UPDATE (in one of its buckets).
         //    If any line fails, throwing rolls back the lines already reserved.
-        for (PlannedLine p : ordered) {
-            if (!inventory.tryReserve(p.skuId(), p.nodeId(), p.qty())) {
+        int[] buckets = new int[ordered.size()];
+        for (int i = 0; i < ordered.size(); i++) {
+            PlannedLine p = ordered.get(i);
+            buckets[i] = inventory.tryReserve(p.skuId(), p.nodeId(), p.qty());
+            if (buckets[i] < 0) {
                 throw new OutOfStockException(
                         "Stock changed while reserving " + p.skuId() + " at " + p.nodeId());
             }
         }
 
-        // 5. Write the receipt: header + one line per (sku, node).
+        // 5. Write the receipt: header + one line per (sku, node), remembering the bucket.
         ReservationRepository.Created created =
                 reservations.insertActive(request.shipLat(), request.shipLon(), holdSeconds);
-        for (PlannedLine p : ordered) {
-            reservations.insertLine(created.id(), p.skuId(), p.nodeId(), p.qty());
+        for (int i = 0; i < ordered.size(); i++) {
+            PlannedLine p = ordered.get(i);
+            reservations.insertLine(created.id(), p.skuId(), p.nodeId(), buckets[i], p.qty());
         }
 
         // 6. Build the response. The transaction COMMITS when this method returns.

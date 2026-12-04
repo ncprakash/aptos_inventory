@@ -26,10 +26,12 @@ public class InventoryController {
     @GetMapping("/inventory")
     public List<StockRow> list(@RequestParam(required = false) String skuId) {
         String sql = """
-                SELECT sku_id, node_id, on_hand, reserved, safety_stock,
-                       on_hand - reserved - safety_stock AS available
+                SELECT sku_id, node_id, SUM(on_hand) AS on_hand, SUM(reserved) AS reserved,
+                       SUM(safety_stock) AS safety_stock,
+                       SUM(on_hand - reserved - safety_stock) AS available
                 FROM inventory
                 WHERE (?::text IS NULL OR sku_id = ?)
+                GROUP BY sku_id, node_id
                 ORDER BY sku_id, node_id
                 """;
         return jdbc.query(sql, (rs, i) -> new StockRow(

@@ -142,7 +142,7 @@ public class CheckoutService {
                 List<HeldLine> lines = reservations.findLines(checkout.reservationId());
                 Map<String, List<HeldLine>> byNode = new TreeMap<>();
                 for (HeldLine line : lines) {
-                    inventory.commitSale(line.skuId(), line.nodeId(), line.qty());
+                    inventory.commitSale(line.skuId(), line.nodeId(), line.bucket(), line.qty());
                     byNode.computeIfAbsent(line.nodeId(), k -> new ArrayList<>()).add(line);
                 }
                 UUID orderId = orders.insertOrder(checkout.id());
@@ -171,7 +171,7 @@ public class CheckoutService {
                 return false;
             }
             for (HeldLine line : reservations.findLines(checkout.reservationId())) {
-                inventory.release(line.skuId(), line.nodeId(), line.qty());
+                inventory.release(line.skuId(), line.nodeId(), line.bucket(), line.qty());
             }
             require(reservations.changeStatus(checkout.reservationId(), "CHECKING_OUT", "RELEASED"));
             return true;

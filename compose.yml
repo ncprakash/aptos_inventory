@@ -15,7 +15,7 @@ services:
       retries: 10
 
   payment:                        # mock payment provider (internal only, no host port)
-    build: ./mock-payment
+    build: ./harness/mock-payment
     environment:
       MOCK_DELAY_MS: 500          # each charge takes ~0.5s, like a real card network
       MOCK_WEBHOOK_URL: http://nginx/payments/webhook   # after a timeout, tell the app what happened

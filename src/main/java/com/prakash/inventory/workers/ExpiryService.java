@@ -38,7 +38,7 @@ public class ExpiryService {
 
         // 2. Give their stock back: one release per (sku, node), in sorted order.
         for (HeldLine line : reservations.sumLines(ids)) {
-            inventory.release(line.skuId(), line.nodeId(), line.qty());
+            inventory.release(line.skuId(), line.nodeId(), line.bucket(), line.qty());
         }
 
         // 3. Mark them EXPIRED. Commit happens when this method returns:
