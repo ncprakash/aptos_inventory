@@ -38,13 +38,19 @@ class Checks {
         String before = Db.sql(counts).get(0);
 
         AtomicInteger identical = new AtomicInteger();
-        try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        List<String> diffs = Collections.synchronizedList(new ArrayList<>());
+        // 50 at a time: a replay that never reaches the app (Docker Desktop port forwarding drops
+        // bursts on Windows) is retried with the same key; that is a lost request, not a new answer.
+        try (ExecutorService pool = Executors.newFixedThreadPool(50)) {
             for (LoadTest.Exchange e : picked) {
                 pool.submit(() -> {
-                    if (Api.post(e.path(), e.key(), e.body()).equals(e.answer())) identical.incrementAndGet();
+                    Api.Resp again = Api.postWithRetry(e.path(), e.key(), e.body(), new int[1]);
+                    if (again.equals(e.answer())) identical.incrementAndGet();
+                    else diffs.add(e.key() + "\n    first:  " + e.answer() + "\n    replay: " + again);
                 });
             }
         }
+        diffs.stream().limit(3).forEach(d -> System.out.println("  differs: " + d));
         String after = Db.sql(counts).get(0);
         System.out.printf("%n[replay] %d random keys sent again at once: %d identical; before %s, after %s%n",
                 picked.size(), identical.get(), before, after);

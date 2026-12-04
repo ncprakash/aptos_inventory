@@ -41,7 +41,7 @@ services:
     sysctls:
       net.core.somaxconn: 8192    # lets "listen ... backlog=8192" in nginx.conf take effect
     depends_on: [app1, app2]
-    ports: ["8080:80"]
+    ports: ["${HTTP_PORT:-8080}:80"]   # change with HTTP_PORT=8081 if 8080 is busy
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
 
