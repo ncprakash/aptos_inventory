@@ -13,6 +13,11 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
@@ -25,6 +30,9 @@ import java.util.concurrent.ThreadLocalRandom;
  * POST /payments                 charge (idempotent on paymentId)
  * GET  /payments/{id}            "did you charge this?" (used to reconcile unknowns)
  * POST /payments/{id}/refund     give the money back (used when undoing a checkout)
+ *
+ * After a TIMEOUT it also sends a webhook (if mock.webhook-url is set) to tell the
+ * inventory app what really happened, like Stripe/Razorpay do.
  *
  * State lives in memory: this is a single-instance mock, so a ConcurrentHashMap
  * is the right tool here (unlike the inventory app, which has two replicas).
@@ -51,15 +59,22 @@ public class PaymentController {
     private final double timeoutRate;
     private final long hangMillis;
     private final long delayMillis;
+    private final String webhookUrl;
+    private final String webhookSecret;
+    private final HttpClient webhookHttp = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build();
 
     public PaymentController(@Value("${mock.decline-rate}") double declineRate,
                              @Value("${mock.timeout-rate}") double timeoutRate,
                              @Value("${mock.hang-ms}") long hangMillis,
-                             @Value("${mock.delay-ms:0}") long delayMillis) {
+                             @Value("${mock.delay-ms:0}") long delayMillis,
+                             @Value("${mock.webhook-url:}") String webhookUrl,
+                             @Value("${mock.webhook-secret:}") String webhookSecret) {
         this.declineRate = declineRate;
         this.timeoutRate = timeoutRate;
         this.hangMillis = hangMillis;
         this.delayMillis = delayMillis;
+        this.webhookUrl = webhookUrl;
+        this.webhookSecret = webhookSecret;
     }
 
     @PostMapping
@@ -95,11 +110,13 @@ public class PaymentController {
             case TIMEOUT_CHARGED -> {
                 save(id, Status.SUCCEEDED, request.amountCents()); // money taken...
                 Thread.sleep(hangMillis);                          // ...but the caller never hears back
+                sendWebhook(id, Status.SUCCEEDED);                 // later, tell them by webhook
                 return ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT).build();
             }
             default -> { // TIMEOUT_NOT_CHARGED
                 save(id, Status.NOT_CHARGED, request.amountCents()); // nothing taken
                 Thread.sleep(hangMillis);                             // and the caller never hears back
+                sendWebhook(id, Status.NOT_CHARGED);
                 return ResponseEntity.status(HttpStatus.GATEWAY_TIMEOUT).build();
             }
         }
@@ -128,6 +145,28 @@ public class PaymentController {
         Payment refunded = save(paymentId, Status.REFUNDED, p.amountCents());
         log.info("refund {}", paymentId);
         return ResponseEntity.ok(refunded);
+    }
+
+    /**
+     * Tell the inventory app the real result. Sent ONCE, no retries: if it is lost,
+     * the app's recovery worker still finds the answer with GET /payments/{id}.
+     */
+    private void sendWebhook(String paymentId, Status status) {
+        if (webhookUrl.isBlank()) {
+            return;
+        }
+        String body = "{\"paymentId\":\"" + paymentId + "\",\"status\":\"" + status + "\"}";
+        try {
+            HttpResponse<Void> r = webhookHttp.send(HttpRequest.newBuilder(URI.create(webhookUrl))
+                            .timeout(Duration.ofSeconds(5))
+                            .header("Content-Type", "application/json")
+                            .header("X-Webhook-Secret", webhookSecret)
+                            .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                    HttpResponse.BodyHandlers.discarding());
+            log.info("webhook {} {} -> HTTP {}", paymentId, status, r.statusCode());
+        } catch (Exception e) {
+            log.warn("webhook {} {} lost: {}", paymentId, status, e.toString());
+        }
     }
 
     private Outcome roll() {

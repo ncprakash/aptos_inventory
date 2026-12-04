@@ -22,7 +22,7 @@ curl -i http://localhost:8080/actuator/health
 ```
 The `X-Replica` header shows which replica (app1 or app2) answered.
 
-**3. Run the automated tests** (40 JUnit tests on a real Postgres, about 1 minute; only Docker needs to be running):
+**3. Run the automated tests** (44 JUnit tests on a real Postgres, about 1 minute; only Docker needs to be running):
 ```
 .\mvnw test
 ```
@@ -48,7 +48,9 @@ rate below greedy (ours ~44% vs greedy ~81%).
   the reserve fails even if another node still has stock.
 - **One Postgres.** No replica or failover, so it is a single point of failure.
 - **The mock payment keeps state in memory.** If it restarts, it forgets past charges.
-- **PAYMENT_UNKNOWN keeps the stock held** until the provider answers. There is no alert if that takes long.
+- **PAYMENT_UNKNOWN keeps the stock held** until the provider answers. The provider tells us by webhook
+  (fast path); if that webhook is lost, the recovery worker asks it (safety net). The webhook uses a shared
+  secret, not an HMAC signature like real providers. There is no alert if a payment stays unknown for long.
 - **A replay returns the first answer.** A checkout first answered 202 stays 202 on replay;
   poll `GET /checkout/{id}` for the current state.
 - **Idempotency keys are never deleted.**

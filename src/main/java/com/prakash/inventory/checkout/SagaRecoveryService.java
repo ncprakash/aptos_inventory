@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Finishes (or undoes) checkouts that were left half-way:
@@ -22,6 +23,9 @@ import java.util.List;
  *   NOT_CHARGED  -> release stock, FAILED   (the money never moved, so giving up is safe)
  *   REFUNDED     -> release stock, FAILED
  *   UNREACHABLE  -> do nothing now; the lease from claimDue() makes us retry later (backoff)
+ *
+ * The payment provider can also TELL us the answer with a webhook (onWebhook). That is the
+ * fast path; this worker stays as the safety net, because a webhook can be lost.
  *
  * We never GUESS: an unknown payment keeps its stock until the provider gives a real answer.
  */
@@ -65,6 +69,28 @@ public class SagaRecoveryService {
         // PAYMENT_PENDING or PAYMENT_UNKNOWN: only the provider knows the truth.
         ProviderStatus truth = payments.lookup(checkout.id().toString());
         log.info("Recovery: checkout {} ({}) provider says {}", checkout.id(), from, truth);
+        apply(checkout, truth);
+    }
+
+    /**
+     * Webhook: the provider TELLS us the result instead of us asking.
+     * We only act on PAYMENT_UNKNOWN checkouts (the timeout case). Anything else is
+     * either still owned by the live request or already finished, so we ignore it.
+     * Returns true if the webhook changed something.
+     */
+    public boolean onWebhook(UUID checkoutId, ProviderStatus truth) {
+        CheckoutRow checkout = checkouts.findById(checkoutId).orElse(null);
+        if (checkout == null || !checkout.status().equals("PAYMENT_UNKNOWN")) {
+            return false;
+        }
+        log.info("Webhook: checkout {} provider says {}", checkoutId, truth);
+        apply(checkout, truth);
+        return true;
+    }
+
+    /** Act on the provider's answer. Shared by the worker (asked) and the webhook (told). */
+    private void apply(CheckoutRow checkout, ProviderStatus truth) {
+        String from = checkout.status();
         switch (truth) {
             case CHARGED -> saga.markPaidAndConfirm(checkout, from);
             case DECLINED -> saga.release(checkout, from, "PAYMENT_DECLINED",

@@ -18,6 +18,7 @@ services:
     build: ./mock-payment
     environment:
       MOCK_DELAY_MS: 500          # each charge takes ~0.5s, like a real card network
+      MOCK_WEBHOOK_URL: http://nginx/payments/webhook   # after a timeout, tell the app what happened
 
   app1: &app
     build: .
